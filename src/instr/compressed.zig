@@ -40,7 +40,7 @@ pub const CR = packed struct {
 pub const CI = packed struct {
     op: Quadrant, // 0b10
     imm4_0: u5,
-    dr: constant.R,
+    rd_rs1: constant.R,
     imm5: u1,
     funct3: u3,
 
@@ -51,16 +51,29 @@ pub const CI = packed struct {
     pub fn getFunct3(self: Self) u5 {
         return self.funct3;
     }
-    pub fn getDR(self: Self) constant.R {
-        return self.dr;
+    pub fn getDRorSR1(self: Self) constant.R {
+        return self.rd_rs1;
     }
     pub fn getImm6(self: Self) u16 {
         var offset: u16 = 0;
         offset |= self.imm5;
         offset <<= 5;
         offset |= self.imm4_0;
-        // std.debug.print("byte {d} \n", .{imm});
         return sext(offset, 6);
+    }
+    pub fn getADDIimm(self: Self) u16 {
+        const bits: u16 = @bitCast(self);
+        var offset: u16 = 0;
+        offset |= (bits >> 12) & 0x1;
+        offset <<= 2;
+        offset |= (bits >> 3) & 0x3;
+        offset <<= 1;
+        offset |= (bits >> 5) & 0x1;
+        offset <<= 1;
+        offset |= (bits >> 2) & 0x1;
+        offset <<= 1;
+        offset |= (bits >> 6) & 0x1;
+        return sext(offset, 6) << 4;
     }
     pub fn getLWSPOffset(self: Self) u16 {
         const bits: u16 = @bitCast(self);
@@ -186,6 +199,26 @@ pub const CB = packed struct {
     imm4_3: u2,
     imm8: u1,
     funct3: u3,
+
+    const Self = @This();
+    pub fn getDRorSR1(self: Self) constant.R {
+        return @bitCast(@as(u5, self.rs1));
+    }
+    pub fn getShamt(self: Self) u6 {
+        const bits: u16 = @bitCast(self);
+        var shamt: u16 = 0;
+        shamt |= (bits >> 2) & 0x1F;
+        shamt <<= 1;
+        shamt |= (bits >> 12) & 0x1;
+        return @intCast(shamt);
+    }
+    pub fn getFunct2(self: Self) u2 {
+        const bits: u16 = @bitCast(self);
+        return @intCast((bits >> 10) & 0x3);
+    }
+    pub fn getFunct3(self: Self) u3 {
+        return self.funct3;
+    }
 };
 // C-Jump
 pub const CJ = packed struct {
@@ -231,8 +264,8 @@ pub const Compressed = union(enum) {
 
     pub const Self = @This();
     pub fn tryFrom(instr: u16) !Self {
-        // std.debug.print("INST: {b:0>16}\n", .{instr});
-        // std.debug.print("QUADRANT: {d}\n", .{instr & 0b11});
+        // std.debug.print("COMPRESSED INST: {b:0>16}\n", .{instr});
+        // std.debug.print("COMPRESSED QUADRANT: {d}\n", .{instr & 0b11});
         const quad = try Quadrant.try_from(@as(u5, @intCast(instr & 0x3)));
         const cif = (instr >> 13);
 

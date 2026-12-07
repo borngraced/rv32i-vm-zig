@@ -28,6 +28,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 const State = union(enum) { Running, Halt, Trap: []u8 };
+const EmuError = error{UnhandledInstruction};
 
 const Emulator = struct {
     pc: u32,
@@ -65,13 +66,14 @@ const Emulator = struct {
 
     fn fetch(self: Self) Instruction {
         const instr = self.memReadU16(self.pc);
-        if (instr & 0b11 != 0b11) {
-            // print("0x{x:0>2}\n", .{instr});
+        const STANDARD_QUANDRANT = 0b11;
+        if (instr & 0b11 != STANDARD_QUANDRANT) {
+            print("0x{x:0>2}\n", .{instr});
             return .{ .Compressed = instr };
         }
 
         const instr32 = self.memRead(self.pc);
-        // print("0x{x:0>4}\n", .{instr32});
+        print("0x{x:0>4}\n", .{instr32});
         return .{ .Standard = instr32 };
     }
 
@@ -105,87 +107,129 @@ const Emulator = struct {
                 const rs1Val = self.regRead(rs2);
                 const dr = i.getDr();
 
-                if (funct7 == 0x0 and funct3 == 0x0) {
-                    // ADD
-                    self.regWrite(dr, rs2Val + rs1Val);
-                    self.advancePc(PcAddrFormat.Standard);
-                    print("add {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
-                    return;
+                switch (funct3) {
+                    0x0 => {
+                        switch (funct7) {
+                            0x0 => {
+                                // ADD
+                                self.regWrite(dr, rs2Val + rs1Val);
+                                print("add {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                            },
+                            0x20 => {
+                                // SUB
+                                const result: i64 = rs1Val - rs2Val;
+                                self.regWrite(dr, @intCast(result));
+                                print("sub {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                            },
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    0x1 => {
+                        switch (funct7) {
+                            0x0 => {
+                                // SLL - Logical Left Shift
+                                self.regWrite(dr, rs1Val << @as(u5, @intCast((rs2Val & 0x1F))));
+                                print("sll {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                            },
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    0x2 => {
+                        switch (funct7) {
+                            0x0 => {
+                                // SLT
+                                const rs1_signed: i32 = @bitCast(rs1Val);
+                                const rs2_signed: i32 = @bitCast(rs1Val);
+                                if (rs1_signed < rs2_signed) {
+                                    self.regWrite(dr, 1);
+                                } else {
+                                    self.regWrite(dr, 0);
+                                }
+                                print("slt {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                            },
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    0x3 => {
+                        switch (funct7) {
+                            0x0 => {
+                                // SLTU
+                                if (rs1Val < rs2Val) {
+                                    self.regWrite(dr, 1);
+                                } else {
+                                    self.regWrite(dr, 0);
+                                }
+                                print("sltu {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                            },
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    0x4 => {
+                        switch (funct7) {
+                            0x0 => {
+                                // XOR - Exclusive OR
+                                self.regWrite(dr, rs1Val ^ rs2Val);
+                                print("xor {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                            },
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    0x5 => {
+                        switch (funct7) {
+                            0x0, 0x20 => {
+                                // SRL - Logical Right Shift
+                                // SRA - Arithmetic Right Shift
+                                self.regWrite(dr, rs1Val >> @as(u5, @intCast((rs2Val & 0x1F))));
+                                print("{s} {s},{d},{d}\n", .{ if (funct7 == 0x20) "sra" else "srl", dr.id(), rs2Val, rs1Val });
+                            },
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    0x6 => {
+                        switch (funct7) {
+                            0x0 => {
+                                self.regWrite(dr, rs1Val | rs2Val);
+                                print("or {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                            },
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    0x7 => {
+                        switch (funct7) {
+                            0x0 => {
+                                // AND
+                                self.regWrite(dr, rs2Val & rs1Val);
+                                print("and {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                            },
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
                 }
-
-                if (funct7 == 0x20 and funct3 == 0x0) {
-                    // SUB
-                    const result: i64 = rs1Val - rs2Val;
-                    self.regWrite(dr, @intCast(result));
-                    self.advancePc(PcAddrFormat.Standard);
-                    print("sub {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
-                    return;
-                }
-
-                if (funct7 == 0x0 and funct3 == 0x7) {
-                    // AND
-                    self.regWrite(dr, rs2Val & rs1Val);
-                    self.advancePc(PcAddrFormat.Standard);
-                    print("and {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
-                    return;
-                }
-
-                if (funct7 == 0x0 and funct3 == 0x2) {
-                    // SLT
-                    const rs1_signed: i32 = @bitCast(rs1Val);
-                    const rs2_signed: i32 = @bitCast(rs1Val);
-                    if (rs1_signed < rs2_signed) {
-                        self.regWrite(dr, 1);
-                    } else {
-                        self.regWrite(dr, 0);
-                    }
-
-                    self.advancePc(PcAddrFormat.Standard);
-                    print("slt {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
-                    return;
-                }
-
-                if (funct7 == 0x0 and funct3 == 0x3) {
-                    // SLTU
-                    if (rs1Val < rs2Val) {
-                        self.regWrite(dr, 1);
-                    } else {
-                        self.regWrite(dr, 0);
-                    }
-
-                    self.advancePc(PcAddrFormat.Standard);
-                    print("sltu {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
-                    return;
-                }
-                if (funct7 == 0x0 and funct3 == 0x1) {
-                    // SLL - Logical Left Shift
-                    self.regWrite(dr, rs1Val << @as(u5, @intCast((rs2Val & 0x1F))));
-                    self.advancePc(PcAddrFormat.Standard);
-                    print("sll {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
-                    return;
-                }
-                if ((funct7 == 0x0 or funct7 == 0x20) and funct3 == 0x5) {
-                    // SRL - Logical Right Shift
-                    // SRA - Arithmetic Right Shift
-                    self.regWrite(dr, rs1Val >> @as(u5, @intCast((rs2Val & 0x1F))));
-                    self.advancePc(PcAddrFormat.Standard);
-                    print("{s} {s},{d},{d}\n", .{ if (funct7 == 0x20) "sra" else "srl", dr.id(), rs2Val, rs1Val });
-                    return;
-                }
-                if (funct7 == 0x0 and funct3 == 0x4) {
-                    // XOR - Exclusive OR
-                    self.regWrite(dr, rs1Val ^ rs2Val);
-                    self.advancePc(PcAddrFormat.Standard);
-                    print("xor {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
-                    return;
-                }
-                if (funct7 == 0x0 and funct3 == 0x6) {
-                    // OR - OR
-                    self.regWrite(dr, rs1Val | rs2Val);
-                    self.advancePc(PcAddrFormat.Standard);
-                    print("or {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
-                    return;
-                }
+                self.advancePc(PcAddrFormat.Standard);
             },
             si.Standard.Itype => |i| {
                 const funct7 = i.getFunct7();
@@ -223,9 +267,11 @@ const Emulator = struct {
                                 self.regWrite(dr, val & 0xFFFF);
                                 print("lhu {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
-                            else => return, // TODO
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
                         }
-                        self.advancePc(PcAddrFormat.Standard);
                     },
                     0x67 => {
                         const jaddr = (self.regRead(sr1) +% offsetOrImm) & ~@as(u32, 1);
@@ -233,19 +279,17 @@ const Emulator = struct {
                         self.regWrite(dr, oldPC);
                         self.pc = jaddr;
                         print("jalr 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1.id(), offsetOrImm });
+                        return;
                     },
                     0x13 => {
                         switch (funct3) {
                             0x0 => {
                                 self.regWrite(dr, offsetOrImm +% sr1Value);
-                                self.advancePc(cst.PcAddrFormat.Standard);
                                 print("addi {s}, {s}, {d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x1 => {
                                 self.regWrite(dr, sr1Value << @as(u5, @intCast((offsetOrImm & 0x1F))));
-                                self.advancePc(cst.PcAddrFormat.Standard);
                                 print("slli {s},{s},{}\n", .{ dr.id(), sr1.id(), offsetOrImm });
-                                return;
                             },
                             0x2 => {
                                 const rs1_signed: i32 = @bitCast(sr1Value);
@@ -255,9 +299,7 @@ const Emulator = struct {
                                 } else {
                                     self.regWrite(dr, 0);
                                 }
-                                self.advancePc(cst.PcAddrFormat.Standard);
                                 print("slti {s},{s},{d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
-                                return;
                             },
                             0x3 => {
                                 if (sr1Value < offsetOrImm) {
@@ -265,33 +307,25 @@ const Emulator = struct {
                                 } else {
                                     self.regWrite(dr, 0);
                                 }
-                                self.advancePc(cst.PcAddrFormat.Standard);
                                 print("sltui {s},{s},{d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
-                                return;
                             },
                             0x4 => {
                                 self.regWrite(dr, offsetOrImm ^ sr1Value);
-                                self.advancePc(cst.PcAddrFormat.Standard);
                                 print("xori {s}, {s}, {d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x5 => {
                                 // SRLI = Logical Right Shift Immediate
                                 // SRAI = Arithmetic Right Shift Immediate
                                 self.regWrite(dr, sr1Value >> @as(u5, @intCast((offsetOrImm & 0x1F))));
-                                self.advancePc(cst.PcAddrFormat.Standard);
                                 print("{s} {s},{s},{d}\n", .{ if (offsetOrImm == 0x20) "srai" else "srli", dr.id(), sr1.id(), offsetOrImm });
-                                return;
                             },
                             0x6 => {
                                 self.regWrite(dr, offsetOrImm | sr1Value);
-                                self.advancePc(cst.PcAddrFormat.Standard);
                                 print("ori {s}, {s}, {d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x7 => {
                                 self.regWrite(dr, sr1Value & offsetOrImm);
-                                self.advancePc(cst.PcAddrFormat.Standard);
                                 print("andi {s},{s},{d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
-                                return;
                             },
                         }
                     },
@@ -341,12 +375,20 @@ const Emulator = struct {
                                         return;
                                     },
                                 }
+                                return;
                             },
-                            else => return, // TODO
+                            else => {
+                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                return EmuError.UnhandledInstruction;
+                            },
                         }
                     },
-                    else => return, // TODO
+                    else => {
+                        std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                        return EmuError.UnhandledInstruction;
+                    },
                 }
+                self.advancePc(cst.PcAddrFormat.Standard);
             },
             si.Standard.Stype => |i| {
                 const funct3 = i.getFunct3();
@@ -360,7 +402,6 @@ const Emulator = struct {
                     0x0 => {
                         // SB - Store Byte
                         self.memWrite(addr, value & 0xFF);
-                        self.advancePc(cst.PcAddrFormat.Standard);
                         print("sb {s}, {s}, 0x{x:0>4}(0x{x:0>4})\n", .{
                             sr2.id(),
                             sr1.id(),
@@ -371,7 +412,6 @@ const Emulator = struct {
                     0x1 => {
                         // SH - Store HalfWord
                         self.memWrite(addr, value & 0xFFFF);
-                        self.advancePc(cst.PcAddrFormat.Standard);
                         print("sh {s}, {s}, 0x{x:0>4}(0x{x:0>4})\n", .{
                             sr2.id(),
                             sr1.id(),
@@ -380,56 +420,65 @@ const Emulator = struct {
                         });
                     },
                     0x2 => {
-
                         // SW - Store Word
                         self.memWrite(addr, value);
-                        self.advancePc(cst.PcAddrFormat.Standard);
                         print("sw {s}, {d}({s})\n", .{
                             sr2.id(),
                             @as(i32, @bitCast(offset)),
                             sr1.id(),
                         });
                     },
-                    else => return, // TODO
+                    else => {
+                        std.debug.print("unhandled: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
                 }
+                self.advancePc(cst.PcAddrFormat.Standard);
             },
             si.Standard.Btype => |i| {
                 const funct3 = i.getFunct3();
                 const sr1 = i.getSr1();
                 const sr2 = i.getSr2();
                 const offset = i.getOffset();
+                const sr1Val = @as(i64, self.regRead(sr1));
+                const sr2Val = @as(i64, self.regRead(sr2));
+
                 switch (funct3) {
                     0x0 => {
-                        if (@as(i64, self.regRead(sr1)) == @as(i64, self.regRead(sr2))) {
+                        if (sr1Val == sr2Val) {
                             // BEQ - branch eqaul
                             self.pc +%= offset;
                             print("beq {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
+                        self.advancePc(cst.PcAddrFormat.Standard);
                     },
                     0x1 => {
-                        if (@as(i64, self.regRead(sr1)) != @as(i64, self.regRead(sr2))) {
+                        if (sr1Val != sr2Val) {
                             // BNE - branch not equal
                             self.pc +%= offset;
                             print("bne {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
+                        self.advancePc(cst.PcAddrFormat.Standard);
                     },
                     0x4 => {
-                        if (@as(i64, self.regRead(sr1)) < @as(i64, self.regRead(sr2))) {
+                        if (sr1Val < sr2Val) {
                             // BLT - branch less than
                             self.pc +%= offset;
                             print("blt {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
+                        self.advancePc(cst.PcAddrFormat.Standard);
                     },
                     0x5 => {
-                        if (@as(i64, self.regRead(sr1)) >= @as(i64, self.regRead(sr2))) {
+                        if (sr1Val >= sr2Val) {
                             // BGE - branch greater or equal
                             self.pc +%= offset;
                             print("bge {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
+                        self.advancePc(cst.PcAddrFormat.Standard);
                     },
                     0x6 => {
                         if (self.regRead(sr1) < self.regRead(sr2)) {
@@ -438,6 +487,7 @@ const Emulator = struct {
                             print("bltu {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
+                        self.advancePc(cst.PcAddrFormat.Standard);
                     },
                     0x7 => {
                         if (self.regRead(sr1) < self.regRead(sr2)) {
@@ -446,11 +496,15 @@ const Emulator = struct {
                             print("bgeu {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
+                        self.advancePc(cst.PcAddrFormat.Standard);
                     },
-                    else => return, // TODO
+                    else => {
+                        std.debug.print("unhandled: funct3:{}", .{funct3});
+                        self.advancePc(cst.PcAddrFormat.Standard);
+                        return EmuError.UnhandledInstruction;
+                    },
                 }
-
-                self.advancePc(cst.PcAddrFormat.Standard);
+                // return; : compiler should emit warning about unreachable return right.
             },
             si.Standard.Jtype => |i| {
                 const dr = i.getDr();
@@ -464,15 +518,15 @@ const Emulator = struct {
                 if (i.isAUIPC()) {
                     const imm20 = i.getImm20(true);
                     self.regWrite(dr, imm20 +% self.pc);
-                    self.advancePc(cst.PcAddrFormat.Standard);
                     print("auipc {s}, 0x:{x:0>4}\n", .{ dr.id(), imm20 });
                 } else {
                     // LUI
                     const imm20 = i.getImm20(false);
                     self.regWrite(dr, imm20);
-                    self.advancePc(cst.PcAddrFormat.Standard);
                     print("lui {s}, 0x:{x:0>4}\n", .{ dr.id(), imm20 });
                 }
+
+                self.advancePc(cst.PcAddrFormat.Standard);
             },
         }
         return;
@@ -483,7 +537,8 @@ const Emulator = struct {
 
         switch (c_instr) {
             ci.Compressed.CJ => |cj| {
-                switch (cj.funct3()) {
+                const funct3 = cj.funct3();
+                switch (funct3) {
                     0x1 => {
                         const offset = cj.offset();
                         self.regWrite(cst.LR, self.pc +% 2);
@@ -495,7 +550,10 @@ const Emulator = struct {
                         self.pc +%= offset;
                         print("c.j {s}, {d}\n", .{ cst.LR.id(), offset });
                     },
-                    else => unreachable,
+                    else => {
+                        std.debug.print("unhandled CJ instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
                 }
             },
             ci.Compressed.CR => |i| {
@@ -510,60 +568,91 @@ const Emulator = struct {
                             self.regWrite(dr, self.regRead(dr) + self.regRead(rs2));
                             print("c.add {s}, {s}, {s}\n", .{ dr.id(), dr.id(), rs2.id() });
                             self.advancePc(.Compressed);
+                            return;
                         }
                         if (!rs2.isZero() and !dr.isZero() and !signBit) {
                             self.regWrite(dr, self.regRead(rs2));
                             print("c.mv {s}, {s}, {s}\n", .{ dr.id(), cst.ZR.id(), rs2.id() });
                             self.advancePc(.Compressed);
+                            return;
                         }
                         if (!dr.isZero() and rs2.isZero() and !signBit) {
                             self.pc = self.regRead(dr);
                             print("c.jr X0, 0({s}) {x:0>4}\n", .{ dr.id(), self.regRead(dr) });
+                            return;
                         }
                         if (!dr.isZero() and signBit and rs2.isZero()) {
                             const t = self.pc + 2;
                             self.pc = self.regRead(dr);
                             self.regWrite(cst.LR, t);
                             print("c.jalr {s}, ({s})\n", .{ cst.ZR.id(), dr.id() });
+                            return;
                         }
+
+                        self.advancePc(.Compressed);
 
                         // HINTS:
                     },
-                    else => return,
+                    else => {
+                        std.debug.print("unhandled CR instr: funct3:{}", .{funct4 >> 1});
+                        return EmuError.UnhandledInstruction;
+                    },
                 }
             },
             ci.Compressed.CA => {},
-            ci.Compressed.CB => {},
+            ci.Compressed.CB => |i| {
+                const funct3 = i.getFunct3();
+                const dr_sr1 = i.getDRorSR1();
+                switch (funct3) {
+                    0x4 => {
+                        const funct2 = i.getFunct2();
+                        if (funct2 != 0 or funct2 != 1) {
+                            const shamt = i.getShamt();
+                            self.regWrite(dr_sr1, self.regRead(dr_sr1) >> @intCast(shamt));
+                            print("c.{s} {s}, {s}, {d}\n", .{ if (funct2 == 0) "srli" else "srai", dr_sr1.id(), dr_sr1.id(), shamt });
+                            return;
+                        }
+                    },
+                    else => {
+                        std.debug.print("unhandled CB instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
+                }
+            },
             ci.Compressed.CI => |i| {
                 const quad = i.getQuad();
-                const dr = i.getDR();
+                const dr_rs1 = i.getDRorSR1();
                 const imm6 = i.getImm6();
                 const funct3 = i.getFunct3();
                 switch (funct3) {
                     0x0 => {
-                        if (!dr.isZero() and imm6 != 0) {
-                            self.regWrite(dr, self.regRead(dr) + imm6);
-                            print("c.addi {s}, {d}\n", .{ dr.id(), imm6 });
+                        if (!dr_rs1.isZero() and imm6 != 0) {
+                            self.regWrite(dr_rs1, self.regRead(dr_rs1) + imm6);
+                            self.advancePc(.Compressed);
+                            print("c.addi {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                         }
                         if (imm6 == @backingInt(cst.ZR)) {
-                            print("c.nop {s}, {d}\n", .{ dr.id(), imm6 });
+                            self.advancePc(.Compressed);
+                            print("c.nop {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                         }
                         // HINTS:
                     },
                     0x2 => {
                         switch (quad) {
                             .Q1 => {
-                                if (!dr.isZero()) {
-                                    self.regWrite(dr, imm6);
-                                    print("c.li {s}, {d}\n", .{ dr.id(), imm6 });
+                                if (!dr_rs1.isZero()) {
+                                    self.regWrite(dr_rs1, imm6);
+                                    self.advancePc(.Compressed);
+                                    print("c.li {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                                 }
                             },
                             .Q2 => {
-                                if (!dr.isZero()) {
+                                if (!dr_rs1.isZero()) {
                                     const offset = i.getLWSPOffset();
                                     const data = self.memRead(self.regRead(cst.SP) +% offset);
-                                    self.regWrite(dr, data);
-                                    print("c.lwsp {s}, {d}({s})\n", .{ dr.id(), offset, cst.SP.id() });
+                                    self.regWrite(dr_rs1, data);
+                                    self.advancePc(.Compressed);
+                                    print("c.lwsp {s}, {d}({s})\n", .{ dr_rs1.id(), offset, cst.SP.id() });
                                 }
                             },
                             else => return,
@@ -572,15 +661,37 @@ const Emulator = struct {
                     },
                     0x3 => {
                         if (imm6 != 0) {
-                            self.regWrite(dr, self.regRead(cst.SP) + imm6 << 4);
-                            print("c.addiw {s}, {d}\n", .{ dr.id(), imm6 });
+                            self.regWrite(dr_rs1, self.regRead(cst.SP) + imm6 << 4);
+                            self.advancePc(.Compressed);
+                            print("c.addiw {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                            return;
+                        }
+
+                        if (dr_rs1 == cst.SP) {
+                            const addimm6 = i.getADDIimm();
+                            if (addimm6 != 0) {
+                                self.regWrite(cst.SP, self.regRead(cst.SP) + addimm6);
+                                self.advancePc(.Compressed);
+                                print("c.addi16sp {s}, {s}, {d}\n", .{ dr_rs1.id(), cst.SP.id(), addimm6 });
+                            }
+                            return;
+                        }
+
+                        if ((dr_rs1 != cst.ZR or dr_rs1 != cst.SP) and imm6 != 0) {
+                            const imm6_32: u32 = imm6 << 12;
+                            var newDR = self.regRead(dr_rs1);
+                            newDR &= 0xFFFFF000;
+                            newDR ^= imm6_32;
+                            self.regWrite(dr_rs1, newDR);
+                            print("c.lui {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                            return;
                         }
                     },
                     else => {
-                        return;
+                        std.debug.print("unhandled CI instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
                     },
                 }
-                self.advancePc(.Compressed);
             },
             ci.Compressed.CL => {},
             ci.Compressed.CS => |i| {
@@ -596,7 +707,10 @@ const Emulator = struct {
                             rs2.id(), offset, rs1.id(),
                         });
                     },
-                    else => return,
+                    else => {
+                        std.debug.print("unhandled CS instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
                 }
 
                 self.advancePc(.Compressed);
