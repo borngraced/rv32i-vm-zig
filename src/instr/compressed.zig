@@ -122,10 +122,13 @@ pub const CIW = packed struct {
     funct3: u3,
 
     const Self = @This();
-    pub fn get_dr(self: Self) constant.R {
+    pub fn getFunct3(self: Self) u3 {
+        return self.funct3;
+    }
+    pub fn getDR(self: Self) constant.R {
         return @bitCast(@as(u5, @intCast(self.rd)));
     }
-    pub fn get_imm(self: Self) u16 {
+    pub fn getImm(self: Self) u16 {
         var imm: u16 = 0;
         imm |= self.imm9_6;
         imm <<= 2;
@@ -137,18 +140,43 @@ pub const CIW = packed struct {
         imm <<= 2; // scale by 4
         return imm;
     }
+    pub fn getQuad(self: Self) Quadrant {
+        return @bitCast(self.op);
+    }
 };
 
 // C-Load
 pub const CL = packed struct {
     funct3: u3,
-    imm12_10: u3,
+    imm5_3: u3,
     rs1: u3,
     imm2: u1,
     imm6: u1,
     rd: u3,
     op: u2,
+
+    const Self = @This();
+    pub fn getFunct3(self: Self) u3 {
+        return self.funct3;
+    }
+    pub fn getDR(self: Self) constant.R {
+        return @bitCast(@as(u5, @intCast(self.rd)));
+    }
+    pub fn getSR1(self: Self) constant.R {
+        return @bitCast(@as(u5, @intCast(self.rs1)));
+    }
+    pub fn getImm(self: Self) u16 {
+        var imm: u16 = 0;
+        imm |= self.imm6;
+        imm <<= 3;
+        imm |= self.imm5_3;
+        imm <<= 1;
+        imm |= self.imm2;
+        imm <<= 2; // scale by 4
+        return imm;
+    }
 };
+
 // C-Store
 pub const CS = packed struct {
     op: u2,
@@ -188,7 +216,28 @@ pub const CA = packed struct {
     funct2: u2,
     rd_rs1: u3,
     funct6: u6,
+
+    const Self = @This();
+    fn bits(self: Self) u16 {
+        return @bitCast(self);
+    }
+    pub fn getSR2(self: Self) constant.R {
+        return @bitCast(@as(u5, @intCast(self.rs2)));
+    }
+    pub fn getDRorSR1(self: Self) constant.R {
+        return @bitCast(@as(u5, @intCast(self.rd_rs1)));
+    }
+    pub fn getFunct2(self: Self) u2 {
+        return self.funct2;
+    }
+    pub fn getFunct3(self: Self) u3 {
+        return @intCast(self.bits() >> 13);
+    }
+    pub fn getSignBit(self: Self) u1 {
+        return (self.bits() >> 12) & 0x1;
+    }
 };
+
 // C-Branch
 pub const CB = packed struct {
     op: u2,
@@ -212,12 +261,34 @@ pub const CB = packed struct {
         shamt |= (bits >> 12) & 0x1;
         return @intCast(shamt);
     }
+    pub fn getImm(self: Self) u16 {
+        const bits: u16 = @bitCast(self);
+        var shamt: u16 = 0;
+        shamt |= (bits >> 2) & 0x1F;
+        shamt <<= 1;
+        shamt |= (bits >> 12) & 0x1;
+        return sext(@intCast(shamt), 6);
+    }
     pub fn getFunct2(self: Self) u2 {
         const bits: u16 = @bitCast(self);
         return @intCast((bits >> 10) & 0x3);
     }
     pub fn getFunct3(self: Self) u3 {
         return self.funct3;
+    }
+    pub fn getCBImm8(self: Self) u16 {
+        var offset: u16 = 0;
+        offset |= self.imm8;
+        offset <<= 2;
+        offset |= self.imm7_6;
+        offset <<= 1;
+        offset |= self.imm5;
+        offset <<= 2;
+        offset |= self.imm4_3;
+        offset <<= 2;
+        offset |= self.imm2_1;
+        offset <<= 1;
+        return sext(offset, 8);
     }
 };
 // C-Jump
@@ -291,11 +362,11 @@ pub const Compressed = union(enum) {
                     },
                     0x2, 0x3 => .{ .CI = @as(CI, @bitCast(instr)) },
                     0x4 => {
-                        if ((instr >> 12) & 0x1 == 0) {
+                        const bit11_10 = instr >> 10 & 0x3;
+                        if ((instr >> 12) & 0x1 == 0 and bit11_10 == 0x3) {
                             return .{ .CA = @as(CA, @bitCast(instr)) };
                         }
 
-                        const bit11_10 = instr >> 10 & 0x3;
                         if (bit11_10 == 0x0 or bit11_10 == 0x1 or bit11_10 == 0x2) {
                             return .{ .CB = @as(CB, @bitCast(instr)) };
                         }
