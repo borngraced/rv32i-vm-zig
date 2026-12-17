@@ -3,6 +3,8 @@ const Standard = @import("standard.zig").Standard;
 const Compressed = @import("compressed.zig").Compressed;
 const Emulator = @import("../emulator.zig").Emulator;
 
+pub const PcAddrFormat = enum { Standard, Compressed };
+
 const InstructionError = error{InvalidInstruction};
 
 pub const Instruction = union(enum) {

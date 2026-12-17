@@ -1,13 +1,14 @@
 const std = @import("std");
-const constant = @import("../constant.zig");
+const register = @import("../register.zig");
+const mod = @import("mod.zig");
 
 const print = std.debug.print;
 const emulator = @import("../emulator.zig");
 const Emulator = emulator.Emulator;
 const EmuError = emulator.EmuError;
-const PcAddrFormat = constant.PcAddrFormat;
+const PcAddrFormat = mod.PcAddrFormat;
 const StandardInstrError = error{InvalidOpcode};
-const R = constant.R;
+const R = register.R;
 
 pub const Standard = union(enum) {
     Rtype: Rtype, // 0x33,

@@ -1,11 +1,12 @@
 const std = @import("std");
-const c = @import("../constant.zig");
+const register = @import("../register.zig");
 const emulator = @import("../emulator.zig");
+const mod = @import("mod.zig");
 
 const print = std.debug.print;
 const Emulator = emulator.Emulator;
 const EmuError = emulator.EmuError;
-const PcAddrFormat = c.PcAddrFormat;
+const PcAddrFormat = mod.PcAddrFormat;
 
 pub const InstrError = error{ InvalidQuadrant, InvalidCompressedFormat, Unimplemented };
 pub const Quadrant = enum(u2) {
@@ -97,14 +98,14 @@ pub const Compressed = union(enum) {
                 switch (funct3) {
                     0x1 => {
                         const offset = cj.offset();
-                        emu.regWrite(c.LR, emu.pc +% 2);
+                        emu.regWrite(register.LR, emu.pc +% 2);
                         emu.pc +%= offset;
-                        print("c.jal {s}, {d}\n", .{ c.LR.id(), offset });
+                        print("c.jal {s}, {d}\n", .{ register.LR.id(), offset });
                     },
                     0x5 => {
                         const offset = cj.offset();
                         emu.pc +%= offset;
-                        print("c.j {s}, {d}\n", .{ c.LR.id(), offset });
+                        print("c.j {s}, {d}\n", .{ register.LR.id(), offset });
                     },
                     else => {
                         print("unhandled CJ instr: funct3:{}", .{funct3});
@@ -128,7 +129,7 @@ pub const Compressed = union(enum) {
                         }
                         if (!rs2.isZero() and !dr.isZero() and !signBit) {
                             emu.regWrite(dr, emu.regRead(rs2));
-                            print("c.mv {s}, {s}, {s}\n", .{ dr.id(), c.ZR.id(), rs2.id() });
+                            print("c.mv {s}, {s}, {s}\n", .{ dr.id(), register.ZR.id(), rs2.id() });
                             emu.advancePc(.Compressed);
                             return;
                         }
@@ -140,8 +141,8 @@ pub const Compressed = union(enum) {
                         if (!dr.isZero() and signBit and rs2.isZero()) {
                             const t = emu.pc + 2;
                             emu.pc = emu.regRead(dr);
-                            emu.regWrite(c.LR, t);
-                            print("c.jalr {s}, ({s})\n", .{ c.ZR.id(), dr.id() });
+                            emu.regWrite(register.LR, t);
+                            print("c.jalr {s}, ({s})\n", .{ register.ZR.id(), dr.id() });
                             return;
                         }
                         // HINTS:
@@ -224,7 +225,7 @@ pub const Compressed = union(enum) {
                         if (emu.regRead(drORsr1) == 0) {
                             const cbImm8 = i.getCBImm8();
                             emu.pc = emu.pc +% cbImm8;
-                            print("c.beqz {s}, {s}, {d}\n", .{ drORsr1.id(), c.ZR.id(), cbImm8 });
+                            print("c.beqz {s}, {s}, {d}\n", .{ drORsr1.id(), register.ZR.id(), cbImm8 });
                             return;
                         }
                         emu.advancePc(.Compressed);
@@ -233,7 +234,7 @@ pub const Compressed = union(enum) {
                         if (emu.regRead(drORsr1) != 0) {
                             const cbImm8 = i.getCBImm8();
                             emu.pc = emu.pc +% cbImm8;
-                            print("c.bnez {s}, {s}, {d}\n", .{ drORsr1.id(), c.ZR.id(), cbImm8 });
+                            print("c.bnez {s}, {s}, {d}\n", .{ drORsr1.id(), register.ZR.id(), cbImm8 });
                             return;
                         }
                         emu.advancePc(.Compressed);
@@ -257,7 +258,7 @@ pub const Compressed = union(enum) {
                             emu.advancePc(.Compressed);
                             print("c.addi {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                         }
-                        if (imm6 == @backingInt(c.ZR)) {
+                        if (imm6 == @backingInt(register.ZR)) {
                             emu.advancePc(.Compressed);
                             print("c.nop {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                         }
@@ -275,10 +276,10 @@ pub const Compressed = union(enum) {
                             .Q2 => {
                                 if (!dr_rs1.isZero()) {
                                     const offset = i.getLWSPOffset();
-                                    const data = emu.memRead(emu.regRead(c.SP) +% offset);
+                                    const data = emu.memRead(emu.regRead(register.SP) +% offset);
                                     emu.regWrite(dr_rs1, data);
                                     emu.advancePc(.Compressed);
-                                    print("c.lwsp {s}, {d}({s})\n", .{ dr_rs1.id(), offset, c.SP.id() });
+                                    print("c.lwsp {s}, {d}({s})\n", .{ dr_rs1.id(), offset, register.SP.id() });
                                 }
                             },
                             else => return,
@@ -287,23 +288,23 @@ pub const Compressed = union(enum) {
                     },
                     0x3 => {
                         if (imm6 != 0) {
-                            emu.regWrite(dr_rs1, emu.regRead(c.SP) + imm6 << 4);
+                            emu.regWrite(dr_rs1, emu.regRead(register.SP) + imm6 << 4);
                             emu.advancePc(.Compressed);
                             print("c.addiw {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                             return;
                         }
 
-                        if (dr_rs1 == c.SP) {
+                        if (dr_rs1 == register.SP) {
                             const addimm6 = i.getADDIimm();
                             if (addimm6 != 0) {
-                                emu.regWrite(c.SP, emu.regRead(c.SP) + addimm6);
+                                emu.regWrite(register.SP, emu.regRead(register.SP) + addimm6);
                                 emu.advancePc(.Compressed);
-                                print("c.addi16sp {s}, {s}, {d}\n", .{ dr_rs1.id(), c.SP.id(), addimm6 });
+                                print("c.addi16sp {s}, {s}, {d}\n", .{ dr_rs1.id(), register.SP.id(), addimm6 });
                             }
                             return;
                         }
 
-                        if ((dr_rs1 != c.ZR or dr_rs1 != c.SP) and imm6 != 0) {
+                        if ((dr_rs1 != register.ZR or dr_rs1 != register.SP) and imm6 != 0) {
                             const imm6_32: u32 = imm6 << 12;
                             var newDR = emu.regRead(dr_rs1);
                             newDR &= 0xFFFFF000;
@@ -365,10 +366,10 @@ pub const Compressed = union(enum) {
                 const offset = i.get_offset();
 
                 if (funct3 == 0x6) {
-                    const eAddr = offset +% emu.regRead(c.SP);
+                    const eAddr = offset +% emu.regRead(register.SP);
                     emu.memWrite(eAddr, emu.regRead(rs2));
                     print("c.swsp {s}, {}({s})\n", .{
-                        rs2.id(), offset, c.SP.id(),
+                        rs2.id(), offset, register.SP.id(),
                     });
 
                     emu.advancePc(.Compressed);
@@ -385,7 +386,7 @@ pub const Compressed = union(enum) {
                         switch (funct3) {
                             0x0 => {
                                 if (imm != 0) {
-                                    emu.regWrite(dr, imm + emu.regRead(c.SP));
+                                    emu.regWrite(dr, imm + emu.regRead(register.SP));
                                     print("c.addi4spn {s}, {d}\n", .{ dr.id(), imm });
                                 }
                                 emu.advancePc(.Compressed);
@@ -426,18 +427,18 @@ pub const Compressed = union(enum) {
 // C-Register
 pub const CR = packed struct {
     op: u2, // 0b10
-    rs2: c.R,
-    rd_rs1: c.R,
+    rs2: register.R,
+    rd_rs1: register.R,
     funct4: u4,
 
     const Self = @This();
     pub fn get_funct4(self: Self) u4 {
         return self.funct4;
     }
-    pub fn get_rs2(self: Self) c.R {
+    pub fn get_rs2(self: Self) register.R {
         return self.rs2;
     }
-    pub fn get_dr(self: Self) c.R {
+    pub fn get_dr(self: Self) register.R {
         return self.rd_rs1;
     }
 };
@@ -446,7 +447,7 @@ pub const CR = packed struct {
 pub const CI = packed struct {
     op: Quadrant, // 0b10
     imm4_0: u5,
-    rd_rs1: c.R,
+    rd_rs1: register.R,
     imm5: u1,
     funct3: u3,
 
@@ -457,7 +458,7 @@ pub const CI = packed struct {
     pub fn getFunct3(self: Self) u5 {
         return self.funct3;
     }
-    pub fn getDRorSR1(self: Self) c.R {
+    pub fn getDRorSR1(self: Self) register.R {
         return self.rd_rs1;
     }
     pub fn getImm6(self: Self) u16 {
@@ -496,7 +497,7 @@ pub const CI = packed struct {
 // C-Stack Relative Store
 pub const CSS = packed struct {
     op: u2, // 0b10
-    rs2: c.R,
+    rs2: register.R,
     imm7_6: u2,
     imm5_2: u4,
     funct3: u3,
@@ -513,7 +514,7 @@ pub const CSS = packed struct {
         offset <<= 2;
         return offset;
     }
-    pub fn get_rs2(self: Self) c.R {
+    pub fn get_rs2(self: Self) register.R {
         return self.rs2;
     }
 };
@@ -531,7 +532,7 @@ pub const CIW = packed struct {
     pub fn getFunct3(self: Self) u3 {
         return self.funct3;
     }
-    pub fn getDR(self: Self) c.R {
+    pub fn getDR(self: Self) register.R {
         return @bitCast(@as(u5, @intCast(self.rd)));
     }
     pub fn getImm(self: Self) u16 {
@@ -565,10 +566,10 @@ pub const CL = packed struct {
     pub fn getFunct3(self: Self) u3 {
         return self.funct3;
     }
-    pub fn getDR(self: Self) c.R {
+    pub fn getDR(self: Self) register.R {
         return @bitCast(@as(u5, @intCast(self.rd)));
     }
-    pub fn getSR1(self: Self) c.R {
+    pub fn getSR1(self: Self) register.R {
         return @bitCast(@as(u5, @intCast(self.rs1)));
     }
     pub fn getImm(self: Self) u16 {
@@ -607,10 +608,10 @@ pub const CS = packed struct {
         offset <<= 2;
         return offset;
     }
-    pub fn get_rs1(self: Self) c.R {
+    pub fn get_rs1(self: Self) register.R {
         return @bitCast(@as(u5, @intCast(self.rs1)));
     }
-    pub fn get_rs2(self: Self) c.R {
+    pub fn get_rs2(self: Self) register.R {
         return @bitCast(@as(u5, @intCast(self.rs2)));
     }
 };
@@ -627,10 +628,10 @@ pub const CA = packed struct {
     fn bits(self: Self) u16 {
         return @bitCast(self);
     }
-    pub fn getSR2(self: Self) c.R {
+    pub fn getSR2(self: Self) register.R {
         return @bitCast(@as(u5, @intCast(self.rs2)));
     }
-    pub fn getDRorSR1(self: Self) c.R {
+    pub fn getDRorSR1(self: Self) register.R {
         return @bitCast(@as(u5, @intCast(self.rd_rs1)));
     }
     pub fn getFunct2(self: Self) u2 {
@@ -656,7 +657,7 @@ pub const CB = packed struct {
     funct3: u3,
 
     const Self = @This();
-    pub fn getDRorSR1(self: Self) c.R {
+    pub fn getDRorSR1(self: Self) register.R {
         return @bitCast(@as(u5, self.rs1));
     }
     pub fn getShamt(self: Self) u6 {

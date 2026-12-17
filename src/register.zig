@@ -1,12 +1,7 @@
-pub const MEMORY_SIZE = 1 << 32;
-pub const MEMORY_TYPE = [MEMORY_SIZE]u8;
 pub const SP = R.X2; // STACK POINTER REGISTER
 pub const LR = R.X1; // LINK REGISTER
 pub const ZR = R.X0; // ZERO REGISTER
-pub const AddressU32 = u32;
-pub const AddressU16 = u32;
 
-pub const PcAddrFormat = enum { Standard, Compressed };
 pub const R = enum(u5) {
     X0 = 0,
     X1,
