@@ -1,5 +1,11 @@
 const std = @import("std");
-const constant = @import("../constant.zig");
+const c = @import("../constant.zig");
+const emulator = @import("../emulator.zig");
+
+const print = std.debug.print;
+const Emulator = emulator.Emulator;
+const EmuError = emulator.EmuError;
+const PcAddrFormat = c.PcAddrFormat;
 
 pub const InstrError = error{ InvalidQuadrant, InvalidCompressedFormat, Unimplemented };
 pub const Quadrant = enum(u2) {
@@ -7,7 +13,7 @@ pub const Quadrant = enum(u2) {
     Q1,
     Q2,
 
-    fn try_from(raw: u5) !Quadrant {
+    fn tryFrom(raw: u5) !Quadrant {
         return switch (raw) {
             0b00 => Quadrant.Q0,
             0b01 => Quadrant.Q1,
@@ -17,21 +23,421 @@ pub const Quadrant = enum(u2) {
     }
 };
 
+pub const Compressed = union(enum) {
+    CR: CR,
+    CI: CI,
+    CSS: CSS,
+    CIW: CIW,
+    CL: CL,
+    CS: CS,
+    CA: CA,
+    CB: CB,
+    CJ: CJ,
+
+    pub const Self = @This();
+    pub fn init(instr: u16) !Self {
+        // std.debug.print("COMPRESSED INST: {b:0>16}\n", .{instr});
+        // std.debug.print("COMPRESSED QUADRANT: {d}\n", .{instr & 0b11});
+        const quad = try Quadrant.tryFrom(@as(u5, @intCast(instr & 0x3)));
+        const cif = (instr >> 13);
+
+        switch (quad) {
+            Quadrant.Q0 => {
+                return switch (cif) {
+                    0x0 => .{ .CIW = @as(CIW, @bitCast(instr)) },
+                    0x2 => .{ .CL = @as(CL, @bitCast(instr)) },
+                    0x4, 0x6 => .{ .CS = @as(CS, @bitCast(instr)) },
+                    else => return InstrError.Unimplemented,
+                };
+            },
+            Quadrant.Q1 => {
+                return switch (cif) {
+                    0x0 => .{ .CI = @as(CI, @bitCast(instr)) },
+                    0x1 => {
+                        if (((instr >> 7) & 0x1F) == 0) {
+                            return .{ .CJ = @as(CJ, @bitCast(instr)) };
+                        } else {
+                            return .{ .CI = @as(CI, @bitCast(instr)) };
+                        }
+                        return InstrError.Unimplemented;
+                    },
+                    0x2, 0x3 => .{ .CI = @as(CI, @bitCast(instr)) },
+                    0x4 => {
+                        const bit11_10 = instr >> 10 & 0x3;
+                        if ((instr >> 12) & 0x1 == 0 and bit11_10 == 0x3) {
+                            return .{ .CA = @as(CA, @bitCast(instr)) };
+                        }
+
+                        if (bit11_10 == 0x0 or bit11_10 == 0x1 or bit11_10 == 0x2) {
+                            return .{ .CB = @as(CB, @bitCast(instr)) };
+                        }
+
+                        return InstrError.Unimplemented;
+                    },
+                    0x5 => .{ .CJ = @as(CJ, @bitCast(instr)) },
+                    0x6, 0x7 => .{ .CB = @as(CB, @bitCast(instr)) },
+                    else => InstrError.Unimplemented,
+                };
+            },
+            Quadrant.Q2 => {
+                return switch (cif) {
+                    0x0, 0x2 => .{ .CI = @as(CI, @bitCast(instr)) }, // LWSP
+                    0x4 => .{ .CR = @as(CR, @bitCast(instr)) },
+                    0x6 => .{ .CSS = @as(CSS, @bitCast(instr)) },
+                    else => InstrError.Unimplemented,
+                };
+            },
+        }
+    }
+
+    pub fn execute(self: Self, emu: *Emulator) !void {
+        switch (self) {
+            Compressed.CJ => |cj| {
+                const funct3 = cj.funct3();
+                switch (funct3) {
+                    0x1 => {
+                        const offset = cj.offset();
+                        emu.regWrite(c.LR, emu.pc +% 2);
+                        emu.pc +%= offset;
+                        print("c.jal {s}, {d}\n", .{ c.LR.id(), offset });
+                    },
+                    0x5 => {
+                        const offset = cj.offset();
+                        emu.pc +%= offset;
+                        print("c.j {s}, {d}\n", .{ c.LR.id(), offset });
+                    },
+                    else => {
+                        print("unhandled CJ instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
+                }
+            },
+            Compressed.CR => |i| {
+                const funct4 = i.get_funct4();
+                const dr = i.get_dr();
+                const rs2 = i.get_rs2();
+                const signBit = funct4 & 0x1 == 1;
+                switch (funct4 >> 1) {
+                    0x2 => {},
+                    0x4 => {
+                        if (!rs2.isZero() and !dr.isZero() and signBit) {
+                            emu.regWrite(dr, emu.regRead(dr) + emu.regRead(rs2));
+                            print("c.add {s}, {s}, {s}\n", .{ dr.id(), dr.id(), rs2.id() });
+                            emu.advancePc(.Compressed);
+                            return;
+                        }
+                        if (!rs2.isZero() and !dr.isZero() and !signBit) {
+                            emu.regWrite(dr, emu.regRead(rs2));
+                            print("c.mv {s}, {s}, {s}\n", .{ dr.id(), c.ZR.id(), rs2.id() });
+                            emu.advancePc(.Compressed);
+                            return;
+                        }
+                        if (!dr.isZero() and rs2.isZero() and !signBit) {
+                            emu.pc = emu.regRead(dr);
+                            print("c.jr X0, 0({s}) {x:0>4}\n", .{ dr.id(), emu.regRead(dr) });
+                            return;
+                        }
+                        if (!dr.isZero() and signBit and rs2.isZero()) {
+                            const t = emu.pc + 2;
+                            emu.pc = emu.regRead(dr);
+                            emu.regWrite(c.LR, t);
+                            print("c.jalr {s}, ({s})\n", .{ c.ZR.id(), dr.id() });
+                            return;
+                        }
+                        // HINTS:
+                        emu.advancePc(.Compressed);
+                    },
+                    else => {
+                        std.debug.print("unhandled CR instr: funct3:{}", .{funct4 >> 1});
+                        return EmuError.UnhandledInstruction;
+                    },
+                }
+            },
+            Compressed.CA => |i| {
+                const funct3 = i.getFunct3();
+                const drORsr1 = i.getDRorSR1();
+                const sr2 = i.getSR2();
+                switch (funct3) {
+                    0x4 => {
+                        const funct2 = i.getFunct2();
+                        switch (funct2) {
+                            0x0 => {
+                                emu.regWrite(drORsr1, emu.regRead(drORsr1) - emu.regRead(sr2));
+                                print("c.sub {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
+                                emu.advancePc(.Compressed);
+                                return;
+                            },
+                            0x1 => {
+                                emu.regWrite(drORsr1, emu.regRead(drORsr1) ^ emu.regRead(sr2));
+                                print("c.xor {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
+                                emu.advancePc(.Compressed);
+                                return;
+                            },
+                            0x2 => {
+                                emu.regWrite(drORsr1, emu.regRead(drORsr1) | emu.regRead(sr2));
+                                print("c.or {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
+                                emu.advancePc(.Compressed);
+                                return;
+                            },
+                            0x3 => {
+                                emu.regWrite(drORsr1, emu.regRead(drORsr1) & emu.regRead(sr2));
+                                print("c.and {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
+                                emu.advancePc(.Compressed);
+                                return;
+                            },
+                        }
+                    },
+                    else => {
+                        print("unhandled CA instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
+                }
+            },
+            Compressed.CB => |i| {
+                const funct3 = i.getFunct3();
+                const drORsr1 = i.getDRorSR1();
+                switch (funct3) {
+                    0x4 => {
+                        const funct2 = i.getFunct2();
+                        switch (funct2) {
+                            0x0, 0x1 => {
+                                const shamt = i.getShamt();
+                                emu.regWrite(drORsr1, emu.regRead(drORsr1) >> @intCast(shamt));
+                                emu.advancePc(.Compressed);
+                                print("c.{s} {s}, {s}, {d}\n", .{ if (funct2 == 0) "srli" else "srai", drORsr1.id(), drORsr1.id(), shamt });
+                                return;
+                            },
+                            0x2 => {
+                                const imm = i.getImm();
+                                emu.regWrite(drORsr1, emu.regRead(drORsr1) & imm);
+                                emu.advancePc(.Compressed);
+                                print("c.andi {s}, {s}, {d}\n", .{ drORsr1.id(), drORsr1.id(), imm });
+                                return;
+                            },
+                            else => {
+                                print("unhandled CB instr: funct3:{} - funct2:{}", .{ funct3, funct2 });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    0x6 => {
+                        if (emu.regRead(drORsr1) == 0) {
+                            const cbImm8 = i.getCBImm8();
+                            emu.pc = emu.pc +% cbImm8;
+                            print("c.beqz {s}, {s}, {d}\n", .{ drORsr1.id(), c.ZR.id(), cbImm8 });
+                            return;
+                        }
+                        emu.advancePc(.Compressed);
+                    },
+                    0x7 => {
+                        if (emu.regRead(drORsr1) != 0) {
+                            const cbImm8 = i.getCBImm8();
+                            emu.pc = emu.pc +% cbImm8;
+                            print("c.bnez {s}, {s}, {d}\n", .{ drORsr1.id(), c.ZR.id(), cbImm8 });
+                            return;
+                        }
+                        emu.advancePc(.Compressed);
+                    },
+                    else => {
+                        print("unhandled CB instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
+                }
+            },
+            Compressed.CI => |i| {
+                const quad = i.getQuad();
+                const dr_rs1 = i.getDRorSR1();
+                const imm6 = i.getImm6();
+                const funct3 = i.getFunct3();
+                switch (funct3) {
+                    0x0 => {
+                        // switch (quad) {}
+                        if (!dr_rs1.isZero() and imm6 != 0) {
+                            emu.regWrite(dr_rs1, emu.regRead(dr_rs1) + imm6);
+                            emu.advancePc(.Compressed);
+                            print("c.addi {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                        }
+                        if (imm6 == @backingInt(c.ZR)) {
+                            emu.advancePc(.Compressed);
+                            print("c.nop {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                        }
+                        // HINTS:
+                    },
+                    0x2 => {
+                        switch (quad) {
+                            .Q1 => {
+                                if (!dr_rs1.isZero()) {
+                                    emu.regWrite(dr_rs1, imm6);
+                                    emu.advancePc(.Compressed);
+                                    print("c.li {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                                }
+                            },
+                            .Q2 => {
+                                if (!dr_rs1.isZero()) {
+                                    const offset = i.getLWSPOffset();
+                                    const data = emu.memRead(emu.regRead(c.SP) +% offset);
+                                    emu.regWrite(dr_rs1, data);
+                                    emu.advancePc(.Compressed);
+                                    print("c.lwsp {s}, {d}({s})\n", .{ dr_rs1.id(), offset, c.SP.id() });
+                                }
+                            },
+                            else => return,
+                        }
+                        // HINTS:
+                    },
+                    0x3 => {
+                        if (imm6 != 0) {
+                            emu.regWrite(dr_rs1, emu.regRead(c.SP) + imm6 << 4);
+                            emu.advancePc(.Compressed);
+                            print("c.addiw {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                            return;
+                        }
+
+                        if (dr_rs1 == c.SP) {
+                            const addimm6 = i.getADDIimm();
+                            if (addimm6 != 0) {
+                                emu.regWrite(c.SP, emu.regRead(c.SP) + addimm6);
+                                emu.advancePc(.Compressed);
+                                print("c.addi16sp {s}, {s}, {d}\n", .{ dr_rs1.id(), c.SP.id(), addimm6 });
+                            }
+                            return;
+                        }
+
+                        if ((dr_rs1 != c.ZR or dr_rs1 != c.SP) and imm6 != 0) {
+                            const imm6_32: u32 = imm6 << 12;
+                            var newDR = emu.regRead(dr_rs1);
+                            newDR &= 0xFFFFF000;
+                            newDR ^= imm6_32;
+                            emu.regWrite(dr_rs1, newDR);
+                            print("c.lui {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                            return;
+                        }
+                    },
+                    else => {
+                        print("unhandled CI instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
+                }
+            },
+            Compressed.CL => |i| {
+                const funct3 = i.getFunct3();
+                const imm = i.getImm();
+                const sr1 = i.getSR1();
+                const dr = i.getDR();
+                switch (funct3) {
+                    0x2 => {
+                        const offset = emu.regRead(sr1) +% imm;
+                        emu.regWrite(dr, emu.memRead(offset));
+                        print("c.lw {s}, {d}({s})\n", .{ dr.id(), imm, sr1.id() });
+                        emu.advancePc(.Compressed);
+                        return;
+                    },
+                    else => {
+                        print("unhandled CL instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
+                }
+            },
+            Compressed.CS => |i| {
+                const funct3 = i.get_funct3();
+                const rs1 = i.get_rs1();
+                const rs2 = i.get_rs2();
+                const offset = i.get_offset();
+                switch (funct3) {
+                    0x2 => {
+                        const eAddr = offset +% emu.regRead(rs1);
+                        emu.memWrite(eAddr, emu.regRead(rs2));
+                        print("c.sw {s}, {}({s})\n", .{
+                            rs2.id(), offset, rs1.id(),
+                        });
+                        emu.advancePc(.Compressed);
+                        return;
+                    },
+                    else => {
+                        std.debug.print("unhandled CS instr: funct3:{}", .{funct3});
+                        return EmuError.UnhandledInstruction;
+                    },
+                }
+            },
+            Compressed.CSS => |i| {
+                const funct3 = i.get_funct3();
+                const rs2 = i.get_rs2();
+                const offset = i.get_offset();
+
+                if (funct3 == 0x6) {
+                    const eAddr = offset +% emu.regRead(c.SP);
+                    emu.memWrite(eAddr, emu.regRead(rs2));
+                    print("c.swsp {s}, {}({s})\n", .{
+                        rs2.id(), offset, c.SP.id(),
+                    });
+
+                    emu.advancePc(.Compressed);
+                    return;
+                }
+            },
+            Compressed.CIW => |i| {
+                const quad = i.getQuad();
+                const funct3 = i.getFunct3();
+                const imm = i.getImm();
+                const dr = i.getDR();
+                switch (quad) {
+                    .Q0 => {
+                        switch (funct3) {
+                            0x0 => {
+                                if (imm != 0) {
+                                    emu.regWrite(dr, imm + emu.regRead(c.SP));
+                                    print("c.addi4spn {s}, {d}\n", .{ dr.id(), imm });
+                                }
+                                emu.advancePc(.Compressed);
+                                return;
+                            },
+                            else => {
+                                std.debug.print("unhandled CIW instr: funct3:{} Quad:{d}", .{ funct3, quad });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    .Q1 => {
+                        switch (funct3) {
+                            0x0 => {
+                                if (imm != 0) {
+                                    emu.regWrite(dr, emu.regRead(dr) + imm);
+                                    print("c.addi {s}, {d}\n", .{ dr.id(), imm });
+                                }
+                                emu.advancePc(.Compressed);
+                                return;
+                            },
+                            else => {
+                                std.debug.print("unhandled CIW instr: funct3:{} Quad:{d}", .{ funct3, quad });
+                                return EmuError.UnhandledInstruction;
+                            },
+                        }
+                    },
+                    else => {
+                        std.debug.print("unhandled CIW instr: funct3:{} Quad:{d}", .{ funct3, quad });
+                        return EmuError.UnhandledInstruction;
+                    },
+                }
+            },
+        }
+    }
+};
+
 // C-Register
 pub const CR = packed struct {
     op: u2, // 0b10
-    rs2: constant.R,
-    rd_rs1: constant.R,
+    rs2: c.R,
+    rd_rs1: c.R,
     funct4: u4,
 
     const Self = @This();
     pub fn get_funct4(self: Self) u4 {
         return self.funct4;
     }
-    pub fn get_rs2(self: Self) constant.R {
+    pub fn get_rs2(self: Self) c.R {
         return self.rs2;
     }
-    pub fn get_dr(self: Self) constant.R {
+    pub fn get_dr(self: Self) c.R {
         return self.rd_rs1;
     }
 };
@@ -40,7 +446,7 @@ pub const CR = packed struct {
 pub const CI = packed struct {
     op: Quadrant, // 0b10
     imm4_0: u5,
-    rd_rs1: constant.R,
+    rd_rs1: c.R,
     imm5: u1,
     funct3: u3,
 
@@ -51,7 +457,7 @@ pub const CI = packed struct {
     pub fn getFunct3(self: Self) u5 {
         return self.funct3;
     }
-    pub fn getDRorSR1(self: Self) constant.R {
+    pub fn getDRorSR1(self: Self) c.R {
         return self.rd_rs1;
     }
     pub fn getImm6(self: Self) u16 {
@@ -90,7 +496,7 @@ pub const CI = packed struct {
 // C-Stack Relative Store
 pub const CSS = packed struct {
     op: u2, // 0b10
-    rs2: constant.R,
+    rs2: c.R,
     imm7_6: u2,
     imm5_2: u4,
     funct3: u3,
@@ -107,7 +513,7 @@ pub const CSS = packed struct {
         offset <<= 2;
         return offset;
     }
-    pub fn get_rs2(self: Self) constant.R {
+    pub fn get_rs2(self: Self) c.R {
         return self.rs2;
     }
 };
@@ -125,7 +531,7 @@ pub const CIW = packed struct {
     pub fn getFunct3(self: Self) u3 {
         return self.funct3;
     }
-    pub fn getDR(self: Self) constant.R {
+    pub fn getDR(self: Self) c.R {
         return @bitCast(@as(u5, @intCast(self.rd)));
     }
     pub fn getImm(self: Self) u16 {
@@ -159,10 +565,10 @@ pub const CL = packed struct {
     pub fn getFunct3(self: Self) u3 {
         return self.funct3;
     }
-    pub fn getDR(self: Self) constant.R {
+    pub fn getDR(self: Self) c.R {
         return @bitCast(@as(u5, @intCast(self.rd)));
     }
-    pub fn getSR1(self: Self) constant.R {
+    pub fn getSR1(self: Self) c.R {
         return @bitCast(@as(u5, @intCast(self.rs1)));
     }
     pub fn getImm(self: Self) u16 {
@@ -201,10 +607,10 @@ pub const CS = packed struct {
         offset <<= 2;
         return offset;
     }
-    pub fn get_rs1(self: Self) constant.R {
+    pub fn get_rs1(self: Self) c.R {
         return @bitCast(@as(u5, @intCast(self.rs1)));
     }
-    pub fn get_rs2(self: Self) constant.R {
+    pub fn get_rs2(self: Self) c.R {
         return @bitCast(@as(u5, @intCast(self.rs2)));
     }
 };
@@ -221,10 +627,10 @@ pub const CA = packed struct {
     fn bits(self: Self) u16 {
         return @bitCast(self);
     }
-    pub fn getSR2(self: Self) constant.R {
+    pub fn getSR2(self: Self) c.R {
         return @bitCast(@as(u5, @intCast(self.rs2)));
     }
-    pub fn getDRorSR1(self: Self) constant.R {
+    pub fn getDRorSR1(self: Self) c.R {
         return @bitCast(@as(u5, @intCast(self.rd_rs1)));
     }
     pub fn getFunct2(self: Self) u2 {
@@ -250,7 +656,7 @@ pub const CB = packed struct {
     funct3: u3,
 
     const Self = @This();
-    pub fn getDRorSR1(self: Self) constant.R {
+    pub fn getDRorSR1(self: Self) c.R {
         return @bitCast(@as(u5, self.rs1));
     }
     pub fn getShamt(self: Self) u6 {
@@ -320,76 +726,6 @@ pub const CJ = packed struct {
         offs |= @as(u16, self.imm3_1) << 1;
         return sext(offs, 12);
     }
-};
-
-pub const Compressed = union(enum) {
-    CR: CR,
-    CI: CI,
-    CSS: CSS,
-    CIW: CIW,
-    CL: CL,
-    CS: CS,
-    CA: CA,
-    CB: CB,
-    CJ: CJ,
-
-    pub const Self = @This();
-    pub fn tryFrom(instr: u16) !Self {
-        // std.debug.print("COMPRESSED INST: {b:0>16}\n", .{instr});
-        // std.debug.print("COMPRESSED QUADRANT: {d}\n", .{instr & 0b11});
-        const quad = try Quadrant.try_from(@as(u5, @intCast(instr & 0x3)));
-        const cif = (instr >> 13);
-
-        switch (quad) {
-            Quadrant.Q0 => {
-                return switch (cif) {
-                    0x0 => .{ .CIW = @as(CIW, @bitCast(instr)) },
-                    0x2 => .{ .CL = @as(CL, @bitCast(instr)) },
-                    0x4, 0x6 => .{ .CS = @as(CS, @bitCast(instr)) },
-                    else => return InstrError.Unimplemented,
-                };
-            },
-            Quadrant.Q1 => {
-                return switch (cif) {
-                    0x0 => .{ .CI = @as(CI, @bitCast(instr)) },
-                    0x1 => {
-                        if (((instr >> 7) & 0x1F) == 0) {
-                            return .{ .CJ = @as(CJ, @bitCast(instr)) };
-                        } else {
-                            return .{ .CI = @as(CI, @bitCast(instr)) };
-                        }
-                        return InstrError.Unimplemented;
-                    },
-                    0x2, 0x3 => .{ .CI = @as(CI, @bitCast(instr)) },
-                    0x4 => {
-                        const bit11_10 = instr >> 10 & 0x3;
-                        if ((instr >> 12) & 0x1 == 0 and bit11_10 == 0x3) {
-                            return .{ .CA = @as(CA, @bitCast(instr)) };
-                        }
-
-                        if (bit11_10 == 0x0 or bit11_10 == 0x1 or bit11_10 == 0x2) {
-                            return .{ .CB = @as(CB, @bitCast(instr)) };
-                        }
-
-                        return InstrError.Unimplemented;
-                    },
-                    0x5 => .{ .CJ = @as(CJ, @bitCast(instr)) },
-                    0x6, 0x7 => .{ .CB = @as(CB, @bitCast(instr)) },
-                    else => InstrError.Unimplemented,
-                };
-            },
-            Quadrant.Q2 => {
-                return switch (cif) {
-                    0x0, 0x2 => .{ .CI = @as(CI, @bitCast(instr)) }, // LWSP
-                    0x4 => .{ .CR = @as(CR, @bitCast(instr)) },
-                    0x6 => .{ .CSS = @as(CSS, @bitCast(instr)) },
-                    else => InstrError.Unimplemented,
-                };
-            },
-        }
-    }
-
-    // fn execute(self: Self, emu: *Emulator) void {}
 };
 
 fn sext(u: u16, comptime bits: u5) u16 {
