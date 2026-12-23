@@ -1,4 +1,3 @@
-const std = @import("std");
 const Standard = @import("standard.zig").Standard;
 const Compressed = @import("compressed.zig").Compressed;
 const Emulator = @import("../emulator.zig").Emulator;
@@ -12,10 +11,17 @@ pub const Instruction = union(enum) {
     Compressed: Compressed,
 
     const Self = @This();
-    pub fn init(comptime T: type, instr: T) !Self {
+    pub fn init(emu: Emulator, comptime T: type, instr: T, pc: u32) !Self {
+        emu.traceInstr("{x:0>4}: ", .{pc});
         return switch (T) {
-            u16 => .{ .Compressed = try Compressed.init(instr) },
-            u32 => .{ .Standard = try Standard.init(instr) },
+            u16 => {
+                emu.traceInstr("00{x:0>2}            ", .{instr});
+                return .{ .Compressed = try Compressed.init(emu, instr) };
+            },
+            u32 => {
+                emu.traceInstr("{x:0>8}        ", .{instr});
+                return .{ .Standard = try Standard.init(emu, instr) };
+            },
             else => return InstructionError.InvalidInstruction,
         };
     }

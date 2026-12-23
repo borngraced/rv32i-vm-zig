@@ -3,7 +3,6 @@ const register = @import("../register.zig");
 const emulator = @import("../emulator.zig");
 const mod = @import("mod.zig");
 
-const print = std.debug.print;
 const Emulator = emulator.Emulator;
 const EmuError = emulator.EmuError;
 const PcAddrFormat = mod.PcAddrFormat;
@@ -36,9 +35,9 @@ pub const Compressed = union(enum) {
     CJ: CJ,
 
     pub const Self = @This();
-    pub fn init(instr: u16) !Self {
-        // std.debug.print("COMPRESSED INST: {b:0>16}\n", .{instr});
-        // std.debug.print("COMPRESSED QUADRANT: {d}\n", .{instr & 0b11});
+    pub fn init(_: Emulator, instr: u16) !Self {
+        // emu.trace("COMPRESSED INST: {b:0>16}\n", .{instr});
+        // emu.trace("COMPRESSED QUADRANT: {d}\n", .{instr & 0b11});
         const quad = try Quadrant.tryFrom(@as(u5, @intCast(instr & 0x3)));
         const cif = (instr >> 13);
 
@@ -100,15 +99,15 @@ pub const Compressed = union(enum) {
                         const offset = cj.offset();
                         emu.regWrite(register.LR, emu.pc +% 2);
                         emu.pc +%= offset;
-                        print("c.jal {s}, {d}\n", .{ register.LR.id(), offset });
+                        emu.traceInstr("c.jal {s}, {d}\n", .{ register.LR.id(), offset });
                     },
                     0x5 => {
                         const offset = cj.offset();
                         emu.pc +%= offset;
-                        print("c.j {s}, {d}\n", .{ register.LR.id(), offset });
+                        emu.traceInstr("c.j {s}, {d}\n", .{ register.LR.id(), offset });
                     },
                     else => {
-                        print("unhandled CJ instr: funct3:{}", .{funct3});
+                        emu.traceInstr("unhandled CJ instr: funct3:{}", .{funct3});
                         return EmuError.UnhandledInstruction;
                     },
                 }
@@ -123,33 +122,33 @@ pub const Compressed = union(enum) {
                     0x4 => {
                         if (!rs2.isZero() and !dr.isZero() and signBit) {
                             emu.regWrite(dr, emu.regRead(dr) + emu.regRead(rs2));
-                            print("c.add {s}, {s}, {s}\n", .{ dr.id(), dr.id(), rs2.id() });
+                            emu.traceInstr("c.add {s}, {s}, {s}\n", .{ dr.id(), dr.id(), rs2.id() });
                             emu.advancePc(.Compressed);
                             return;
                         }
                         if (!rs2.isZero() and !dr.isZero() and !signBit) {
                             emu.regWrite(dr, emu.regRead(rs2));
-                            print("c.mv {s}, {s}, {s}\n", .{ dr.id(), register.ZR.id(), rs2.id() });
+                            emu.traceInstr("c.mv {s}, {s}, {s}\n", .{ dr.id(), register.ZR.id(), rs2.id() });
                             emu.advancePc(.Compressed);
                             return;
                         }
                         if (!dr.isZero() and rs2.isZero() and !signBit) {
                             emu.pc = emu.regRead(dr);
-                            print("c.jr X0, 0({s}) {x:0>4}\n", .{ dr.id(), emu.regRead(dr) });
+                            emu.traceInstr("c.jr X0, 0({s}) {x:0>4}\n", .{ dr.id(), emu.regRead(dr) });
                             return;
                         }
                         if (!dr.isZero() and signBit and rs2.isZero()) {
                             const t = emu.pc + 2;
                             emu.pc = emu.regRead(dr);
                             emu.regWrite(register.LR, t);
-                            print("c.jalr {s}, ({s})\n", .{ register.ZR.id(), dr.id() });
+                            emu.traceInstr("c.jalr {s}, ({s})\n", .{ register.ZR.id(), dr.id() });
                             return;
                         }
                         // HINTS:
                         emu.advancePc(.Compressed);
                     },
                     else => {
-                        std.debug.print("unhandled CR instr: funct3:{}", .{funct4 >> 1});
+                        emu.traceInstr("unhandled CR instr: funct3:{}", .{funct4 >> 1});
                         return EmuError.UnhandledInstruction;
                     },
                 }
@@ -164,32 +163,32 @@ pub const Compressed = union(enum) {
                         switch (funct2) {
                             0x0 => {
                                 emu.regWrite(drORsr1, emu.regRead(drORsr1) - emu.regRead(sr2));
-                                print("c.sub {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
+                                emu.traceInstr("c.sub {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
                                 emu.advancePc(.Compressed);
                                 return;
                             },
                             0x1 => {
                                 emu.regWrite(drORsr1, emu.regRead(drORsr1) ^ emu.regRead(sr2));
-                                print("c.xor {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
+                                emu.traceInstr("c.xor {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
                                 emu.advancePc(.Compressed);
                                 return;
                             },
                             0x2 => {
                                 emu.regWrite(drORsr1, emu.regRead(drORsr1) | emu.regRead(sr2));
-                                print("c.or {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
+                                emu.traceInstr("c.or {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
                                 emu.advancePc(.Compressed);
                                 return;
                             },
                             0x3 => {
                                 emu.regWrite(drORsr1, emu.regRead(drORsr1) & emu.regRead(sr2));
-                                print("c.and {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
+                                emu.traceInstr("c.and {s}, {s}, {s}\n", .{ drORsr1.id(), drORsr1.id(), sr2.id() });
                                 emu.advancePc(.Compressed);
                                 return;
                             },
                         }
                     },
                     else => {
-                        print("unhandled CA instr: funct3:{}", .{funct3});
+                        emu.traceInstr("unhandled CA instr: funct3:{}", .{funct3});
                         return EmuError.UnhandledInstruction;
                     },
                 }
@@ -205,42 +204,42 @@ pub const Compressed = union(enum) {
                                 const shamt = i.getShamt();
                                 emu.regWrite(drORsr1, emu.regRead(drORsr1) >> @intCast(shamt));
                                 emu.advancePc(.Compressed);
-                                print("c.{s} {s}, {s}, {d}\n", .{ if (funct2 == 0) "srli" else "srai", drORsr1.id(), drORsr1.id(), shamt });
+                                emu.traceInstr("c.{s} {s}, {s}, {d}\n", .{ if (funct2 == 0) "srli" else "srai", drORsr1.id(), drORsr1.id(), shamt });
                                 return;
                             },
                             0x2 => {
                                 const imm = i.getImm();
                                 emu.regWrite(drORsr1, emu.regRead(drORsr1) & imm);
                                 emu.advancePc(.Compressed);
-                                print("c.andi {s}, {s}, {d}\n", .{ drORsr1.id(), drORsr1.id(), imm });
+                                emu.traceInstr("c.andi {s}, {s}, {d}\n", .{ drORsr1.id(), drORsr1.id(), imm });
                                 return;
                             },
                             else => {
-                                print("unhandled CB instr: funct3:{} - funct2:{}", .{ funct3, funct2 });
+                                emu.traceInstr("unhandled CB instr: funct3:{} - funct2:{}", .{ funct3, funct2 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
                     },
                     0x6 => {
+                        const cbImm8 = i.getCBImm8();
+                        emu.traceInstr("c.beqz {s}, {s}, {d}\n", .{ drORsr1.id(), register.ZR.id(), cbImm8 });
                         if (emu.regRead(drORsr1) == 0) {
-                            const cbImm8 = i.getCBImm8();
                             emu.pc = emu.pc +% cbImm8;
-                            print("c.beqz {s}, {s}, {d}\n", .{ drORsr1.id(), register.ZR.id(), cbImm8 });
                             return;
                         }
                         emu.advancePc(.Compressed);
                     },
                     0x7 => {
+                        const cbImm8 = i.getCBImm8();
+                        emu.traceInstr("c.bnez {s}, {s}, {d}\n", .{ drORsr1.id(), register.ZR.id(), cbImm8 });
                         if (emu.regRead(drORsr1) != 0) {
-                            const cbImm8 = i.getCBImm8();
                             emu.pc = emu.pc +% cbImm8;
-                            print("c.bnez {s}, {s}, {d}\n", .{ drORsr1.id(), register.ZR.id(), cbImm8 });
                             return;
                         }
                         emu.advancePc(.Compressed);
                     },
                     else => {
-                        print("unhandled CB instr: funct3:{}", .{funct3});
+                        emu.traceInstr("unhandled CB instr: funct3:{}", .{funct3});
                         return EmuError.UnhandledInstruction;
                     },
                 }
@@ -256,11 +255,11 @@ pub const Compressed = union(enum) {
                         if (!dr_rs1.isZero() and imm6 != 0) {
                             emu.regWrite(dr_rs1, emu.regRead(dr_rs1) + imm6);
                             emu.advancePc(.Compressed);
-                            print("c.addi {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                            emu.traceInstr("c.addi {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                         }
                         if (imm6 == @backingInt(register.ZR)) {
                             emu.advancePc(.Compressed);
-                            print("c.nop {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                            emu.traceInstr("c.nop {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                         }
                         // HINTS:
                     },
@@ -270,7 +269,7 @@ pub const Compressed = union(enum) {
                                 if (!dr_rs1.isZero()) {
                                     emu.regWrite(dr_rs1, imm6);
                                     emu.advancePc(.Compressed);
-                                    print("c.li {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                                    emu.traceInstr("c.li {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                                 }
                             },
                             .Q2 => {
@@ -279,7 +278,7 @@ pub const Compressed = union(enum) {
                                     const data = emu.memRead(emu.regRead(register.SP) +% offset);
                                     emu.regWrite(dr_rs1, data);
                                     emu.advancePc(.Compressed);
-                                    print("c.lwsp {s}, {d}({s})\n", .{ dr_rs1.id(), offset, register.SP.id() });
+                                    emu.traceInstr("c.lwsp {s}, {d}({s})\n", .{ dr_rs1.id(), offset, register.SP.id() });
                                 }
                             },
                             else => return,
@@ -290,7 +289,7 @@ pub const Compressed = union(enum) {
                         if (imm6 != 0) {
                             emu.regWrite(dr_rs1, emu.regRead(register.SP) + imm6 << 4);
                             emu.advancePc(.Compressed);
-                            print("c.addiw {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                            emu.traceInstr("c.addiw {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                             return;
                         }
 
@@ -299,7 +298,7 @@ pub const Compressed = union(enum) {
                             if (addimm6 != 0) {
                                 emu.regWrite(register.SP, emu.regRead(register.SP) + addimm6);
                                 emu.advancePc(.Compressed);
-                                print("c.addi16sp {s}, {s}, {d}\n", .{ dr_rs1.id(), register.SP.id(), addimm6 });
+                                emu.traceInstr("c.addi16sp {s}, {s}, {d}\n", .{ dr_rs1.id(), register.SP.id(), addimm6 });
                             }
                             return;
                         }
@@ -310,12 +309,12 @@ pub const Compressed = union(enum) {
                             newDR &= 0xFFFFF000;
                             newDR ^= imm6_32;
                             emu.regWrite(dr_rs1, newDR);
-                            print("c.lui {s}, {d}\n", .{ dr_rs1.id(), imm6 });
+                            emu.traceInstr("c.lui {s}, {d}\n", .{ dr_rs1.id(), imm6 });
                             return;
                         }
                     },
                     else => {
-                        print("unhandled CI instr: funct3:{}", .{funct3});
+                        emu.traceInstr("unhandled CI instr: funct3:{}", .{funct3});
                         return EmuError.UnhandledInstruction;
                     },
                 }
@@ -329,12 +328,12 @@ pub const Compressed = union(enum) {
                     0x2 => {
                         const offset = emu.regRead(sr1) +% imm;
                         emu.regWrite(dr, emu.memRead(offset));
-                        print("c.lw {s}, {d}({s})\n", .{ dr.id(), imm, sr1.id() });
+                        emu.traceInstr("c.lw {s}, {d}({s})\n", .{ dr.id(), imm, sr1.id() });
                         emu.advancePc(.Compressed);
                         return;
                     },
                     else => {
-                        print("unhandled CL instr: funct3:{}", .{funct3});
+                        emu.traceInstr("unhandled CL instr: funct3:{}", .{funct3});
                         return EmuError.UnhandledInstruction;
                     },
                 }
@@ -348,14 +347,14 @@ pub const Compressed = union(enum) {
                     0x2 => {
                         const eAddr = offset +% emu.regRead(rs1);
                         emu.memWrite(eAddr, emu.regRead(rs2));
-                        print("c.sw {s}, {}({s})\n", .{
+                        emu.traceInstr("c.sw {s}, {}({s})\n", .{
                             rs2.id(), offset, rs1.id(),
                         });
                         emu.advancePc(.Compressed);
                         return;
                     },
                     else => {
-                        std.debug.print("unhandled CS instr: funct3:{}", .{funct3});
+                        emu.traceInstr("unhandled CS instr: funct3:{}", .{funct3});
                         return EmuError.UnhandledInstruction;
                     },
                 }
@@ -368,7 +367,7 @@ pub const Compressed = union(enum) {
                 if (funct3 == 0x6) {
                     const eAddr = offset +% emu.regRead(register.SP);
                     emu.memWrite(eAddr, emu.regRead(rs2));
-                    print("c.swsp {s}, {}({s})\n", .{
+                    emu.traceInstr("c.swsp {s}, {}({s})\n", .{
                         rs2.id(), offset, register.SP.id(),
                     });
 
@@ -387,13 +386,13 @@ pub const Compressed = union(enum) {
                             0x0 => {
                                 if (imm != 0) {
                                     emu.regWrite(dr, imm + emu.regRead(register.SP));
-                                    print("c.addi4spn {s}, {d}\n", .{ dr.id(), imm });
+                                    emu.traceInstr("c.addi4spn {s}, {d}\n", .{ dr.id(), imm });
                                 }
                                 emu.advancePc(.Compressed);
                                 return;
                             },
                             else => {
-                                std.debug.print("unhandled CIW instr: funct3:{} Quad:{d}", .{ funct3, quad });
+                                emu.traceInstr("unhandled CIW instr: funct3:{} Quad:{d}", .{ funct3, quad });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
@@ -403,19 +402,19 @@ pub const Compressed = union(enum) {
                             0x0 => {
                                 if (imm != 0) {
                                     emu.regWrite(dr, emu.regRead(dr) + imm);
-                                    print("c.addi {s}, {d}\n", .{ dr.id(), imm });
+                                    emu.traceInstr("c.addi {s}, {d}\n", .{ dr.id(), imm });
                                 }
                                 emu.advancePc(.Compressed);
                                 return;
                             },
                             else => {
-                                std.debug.print("unhandled CIW instr: funct3:{} Quad:{d}", .{ funct3, quad });
+                                emu.traceInstr("unhandled CIW instr: funct3:{} Quad:{d}", .{ funct3, quad });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
                     },
                     else => {
-                        std.debug.print("unhandled CIW instr: funct3:{} Quad:{d}", .{ funct3, quad });
+                        emu.traceInstr("unhandled CIW instr: funct3:{} Quad:{d}", .{ funct3, quad });
                         return EmuError.UnhandledInstruction;
                     },
                 }

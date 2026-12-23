@@ -2,7 +2,6 @@ const std = @import("std");
 const register = @import("../register.zig");
 const mod = @import("mod.zig");
 
-const print = std.debug.print;
 const emulator = @import("../emulator.zig");
 const Emulator = emulator.Emulator;
 const EmuError = emulator.EmuError;
@@ -19,9 +18,9 @@ pub const Standard = union(enum) {
     Jtype: Jtype, //0x6F,0x67
 
     const Self = @This();
-    pub fn init(instr: u32) !Self {
+    pub fn init(_: Emulator, instr: u32) !Self {
         const rawOpCode = (instr & 0x7F);
-        std.debug.print("opcode {b:0>7}\n", .{rawOpCode});
+        // emu.trace("opcode {b:0>7}\n", .{rawOpCode});
         return switch (rawOpCode) {
             0x33 => .{ .Rtype = @as(Rtype, @bitCast(instr)) }, // Rtype
             0x13, 0x3, 0x73 => .{ .Itype = @as(Itype, @bitCast(instr)) }, // Itype
@@ -40,8 +39,8 @@ pub const Standard = union(enum) {
                 const funct3 = i.getFunct3();
                 const rs1 = i.getRs1();
                 const rs2 = i.getRs2();
-                const rs2Val = emu.regRead(rs1);
-                const rs1Val = emu.regRead(rs2);
+                const rs1Val = emu.regRead(rs1);
+                const rs2Val = emu.regRead(rs2);
                 const dr = i.getDr();
 
                 switch (funct3) {
@@ -49,17 +48,16 @@ pub const Standard = union(enum) {
                         switch (funct7) {
                             0x0 => {
                                 // ADD
-                                emu.regWrite(dr, @intCast(@as(i32, @intCast(rs2Val)) + @as(i32, @intCast(rs1Val))));
-                                print("add {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                                emu.regWrite(dr, @truncate(rs1Val +% rs2Val));
+                                emu.traceInstr("add {s},{s},{s}\n", .{ dr.id(), rs1.id(), rs2.id() });
                             },
                             0x20 => {
                                 // SUB
-                                const result = @as(i32, @intCast(rs1Val)) - @as(i32, @intCast(rs2Val));
-                                emu.regWrite(dr, @bitCast(result));
-                                print("sub {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                                emu.regWrite(dr, @truncate(rs1Val - rs2Val));
+                                emu.traceInstr("sub {s},{s},{s}\n", .{ dr.id(), rs1.id(), rs2.id() });
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
@@ -69,10 +67,10 @@ pub const Standard = union(enum) {
                             0x0 => {
                                 // SLL - Logical Left Shift
                                 emu.regWrite(dr, rs1Val << @as(u5, @intCast((rs2Val & 0x1F))));
-                                print("sll {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                                emu.traceInstr("sll {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
@@ -88,10 +86,10 @@ pub const Standard = union(enum) {
                                 } else {
                                     emu.regWrite(dr, 0);
                                 }
-                                print("slt {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                                emu.traceInstr("slt {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
@@ -105,10 +103,10 @@ pub const Standard = union(enum) {
                                 } else {
                                     emu.regWrite(dr, 0);
                                 }
-                                print("sltu {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                                emu.traceInstr("sltu {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
@@ -118,10 +116,10 @@ pub const Standard = union(enum) {
                             0x0 => {
                                 // XOR - Exclusive OR
                                 emu.regWrite(dr, rs1Val ^ rs2Val);
-                                print("xor {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                                emu.traceInstr("xor {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
@@ -132,10 +130,10 @@ pub const Standard = union(enum) {
                                 // SRL - Logical Right Shift
                                 // SRA - Arithmetic Right Shift
                                 emu.regWrite(dr, rs1Val >> @as(u5, @intCast((rs2Val & 0x1F))));
-                                print("{s} {s},{d},{d}\n", .{ if (funct7 == 0x20) "sra" else "srl", dr.id(), rs2Val, rs1Val });
+                                emu.traceInstr("{s} {s},{d},{d}\n", .{ if (funct7 == 0x20) "sra" else "srl", dr.id(), rs2Val, rs1Val });
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
@@ -144,10 +142,10 @@ pub const Standard = union(enum) {
                         switch (funct7) {
                             0x0 => {
                                 emu.regWrite(dr, rs1Val | rs2Val);
-                                print("or {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                                emu.traceInstr("or {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
@@ -157,10 +155,10 @@ pub const Standard = union(enum) {
                             0x0 => {
                                 // AND
                                 emu.regWrite(dr, rs2Val & rs1Val);
-                                print("and {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
+                                emu.traceInstr("and {s},{s},{s}\n", .{ dr.id(), rs2.id(), rs1.id() });
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
@@ -182,51 +180,52 @@ pub const Standard = union(enum) {
                             0x0 => {
                                 // LB = Load Byte.
                                 emu.regWrite(dr, sext(val & 0xFF, 8));
-                                print("lb {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("lb {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x1 => {
                                 // LH = Load Halfword
                                 emu.regWrite(dr, sext(val & 0xFFFF, 16));
-                                print("lh {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("lh {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x2 => {
                                 // LW = Load Word
                                 emu.regWrite(dr, val);
-                                print("lw {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("lw {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x3 => {
                                 // LBU = Load Byte Unsigned.
                                 emu.regWrite(dr, val & 0xFF);
-                                print("lbu {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("lbu {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x4 => {
                                 // LHU = Load Byte Unsigned.
                                 emu.regWrite(dr, val & 0xFFFF);
-                                print("lhu {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("lhu {s}, {s}({d})\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
+                        emu.advancePc(.Standard);
                     },
                     0x67 => {
                         const jaddr = (emu.regRead(sr1) +% offsetOrImm) & ~@as(u32, 1);
                         const oldPC = emu.pc + 4;
                         emu.regWrite(dr, oldPC);
                         emu.pc = jaddr;
-                        print("jalr 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1.id(), offsetOrImm });
+                        emu.traceInstr("jalr 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1.id(), offsetOrImm });
                         return;
                     },
                     0x13 => {
                         switch (funct3) {
                             0x0 => {
                                 emu.regWrite(dr, offsetOrImm +% sr1Value);
-                                print("addi {s}, {s}, {d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("addi {s}, {s}, {d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x1 => {
                                 emu.regWrite(dr, sr1Value << @as(u5, @intCast((offsetOrImm & 0x1F))));
-                                print("slli {s},{s},{}\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("slli {s},{s},{}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x2 => {
                                 const rs1_signed: i32 = @bitCast(sr1Value);
@@ -236,7 +235,7 @@ pub const Standard = union(enum) {
                                 } else {
                                     emu.regWrite(dr, 0);
                                 }
-                                print("slti {s},{s},{d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("slti {s},{s},{d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x3 => {
                                 if (sr1Value < offsetOrImm) {
@@ -244,88 +243,70 @@ pub const Standard = union(enum) {
                                 } else {
                                     emu.regWrite(dr, 0);
                                 }
-                                print("sltui {s},{s},{d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("sltui {s},{s},{d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x4 => {
                                 emu.regWrite(dr, offsetOrImm ^ sr1Value);
-                                print("xori {s}, {s}, {d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("xori {s}, {s}, {d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x5 => {
                                 // SRLI = Logical Right Shift Immediate
                                 // SRAI = Arithmetic Right Shift Immediate
                                 emu.regWrite(dr, sr1Value >> @as(u5, @intCast((offsetOrImm & 0x1F))));
-                                print("{s} {s},{s},{d}\n", .{ if (offsetOrImm == 0x20) "srai" else "srli", dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("{s} {s},{s},{d}\n", .{ if (offsetOrImm == 0x20) "srai" else "srli", dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x6 => {
                                 emu.regWrite(dr, offsetOrImm | sr1Value);
-                                print("ori {s}, {s}, {d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("ori {s}, {s}, {d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                             0x7 => {
                                 emu.regWrite(dr, sr1Value & offsetOrImm);
-                                print("andi {s},{s},{d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
+                                emu.traceInstr("andi {s},{s},{d}\n", .{ dr.id(), sr1.id(), offsetOrImm });
                             },
                         }
+                        emu.advancePc(.Standard);
                     },
                     0x73 => {
-                        switch (funct7) {
+                        switch (funct3) {
                             0x0 => {
-                                // ecall
+                                if (funct7 != 0) {
+                                    emu.advancePc(PcAddrFormat.Standard);
+                                    return;
+                                }
+                                // ecall funct7 = 0;
                                 const callCode = emu.regRead(R.X17);
                                 switch (callCode) {
                                     10 => {
                                         // exit call
-                                        const status_code = emu.regRead(R.X0);
-                                        print("ECALL code:{d}, status:{d}\n", .{ callCode, status_code });
+                                        const status_code = emu.regRead(R.X10);
+                                        emu.traceInstr("program exit\n", .{});
                                         std.process.exit(@intCast(status_code));
+                                        emu.advancePc(PcAddrFormat.Standard);
                                     },
                                     4 => {
-                                        const D = packed struct {
-                                            b3: u8,
-                                            b2: u8,
-                                            b1: u8,
-                                            b0: u8,
-                                        };
-                                        // print 0 terminated string
-                                        const base_addr = emu.regRead(R.X10);
-                                        var count: u32 = 0;
-
-                                        while (true) {
-                                            const d: D = @bitCast(emu.memRead(base_addr + count));
-                                            // TODO: print to stdout not stderr
-                                            print("{c}", .{d.b3});
-                                            print("{c}", .{d.b2});
-                                            print("{c}", .{d.b1});
-                                            print("{c}", .{d.b0});
-                                            if (d.b0 == 0 or d.b1 == 0 or d.b2 == 0 or d.b3 == 0) {
-                                                break;
-                                            }
-                                            count += 4;
-                                        }
-                                        print("\n", .{});
-
-                                        emu.advancePc(PcAddrFormat.Standard);
-                                        print("ECALL code:{d}, base_addr:{d}\n", .{ callCode, base_addr });
-                                        return;
+                                        return printStrZero(emu);
                                     },
                                     else => {
-                                        print("Unrecognized call_code :{}\n", .{callCode});
+                                        emu.traceInstr("Unrecognized call_code :{}\n", .{callCode});
                                         return;
                                     },
                                 }
-                                return;
+                            },
+                            0x1, 0x2, 0x3, 0x5, 0x6, 0x7 => {
+                                emu.traceInstr("CSR INSTR\n", .{});
+                                return executeCsr(emu, funct3);
                             },
                             else => {
-                                std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                                emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                                 return EmuError.UnhandledInstruction;
                             },
                         }
                     },
                     else => {
-                        std.debug.print("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
+                        emu.traceInstr("unhandled: funct3:{} - funct7:{}", .{ funct3, funct7 });
                         return EmuError.UnhandledInstruction;
                     },
                 }
-                emu.advancePc(PcAddrFormat.Standard);
             },
             Standard.Stype => |i| {
                 const funct3 = i.getFunct3();
@@ -339,7 +320,7 @@ pub const Standard = union(enum) {
                     0x0 => {
                         // SB - Store Byte
                         emu.memWrite(addr, value & 0xFF);
-                        print("sb {s}, {s}, 0x{x:0>4}(0x{x:0>4})\n", .{
+                        emu.traceInstr("sb {s}, {s}, 0x{x:0>4}(0x{x:0>4})\n", .{
                             sr2.id(),
                             sr1.id(),
                             addr,
@@ -349,7 +330,7 @@ pub const Standard = union(enum) {
                     0x1 => {
                         // SH - Store HalfWord
                         emu.memWrite(addr, value & 0xFFFF);
-                        print("sh {s}, {s}, 0x{x:0>4}(0x{x:0>4})\n", .{
+                        emu.traceInstr("sh {s}, {s}, 0x{x:0>4}(0x{x:0>4})\n", .{
                             sr2.id(),
                             sr1.id(),
                             addr,
@@ -359,14 +340,14 @@ pub const Standard = union(enum) {
                     0x2 => {
                         // SW - Store Word
                         emu.memWrite(addr, value);
-                        print("sw {s}, {d}({s})\n", .{
+                        emu.traceInstr("sw {s}, {d}({s})\n", .{
                             sr2.id(),
                             @as(i32, @bitCast(offset)),
                             sr1.id(),
                         });
                     },
                     else => {
-                        std.debug.print("unhandled: funct3:{}", .{funct3});
+                        emu.traceInstr("unhandled: funct3:{}", .{funct3});
                         return EmuError.UnhandledInstruction;
                     },
                 }
@@ -382,61 +363,61 @@ pub const Standard = union(enum) {
 
                 switch (funct3) {
                     0x0 => {
+                        emu.traceInstr("beq {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                         if (sr1Val == sr2Val) {
                             // BEQ - branch eqaul
                             emu.pc +%= offset;
-                            print("beq {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
                         emu.advancePc(PcAddrFormat.Standard);
                     },
                     0x1 => {
+                        emu.traceInstr("bne {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                         if (sr1Val != sr2Val) {
                             // BNE - branch not equal
                             emu.pc +%= offset;
-                            print("bne {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
                         emu.advancePc(PcAddrFormat.Standard);
                     },
                     0x4 => {
+                        emu.traceInstr("blt {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                         if (sr1Val < sr2Val) {
                             // BLT - branch less than
                             emu.pc +%= offset;
-                            print("blt {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
                         emu.advancePc(PcAddrFormat.Standard);
                     },
                     0x5 => {
+                        emu.traceInstr("bge {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                         if (sr1Val >= sr2Val) {
                             // BGE - branch greater or equal
                             emu.pc +%= offset;
-                            print("bge {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
                         emu.advancePc(PcAddrFormat.Standard);
                     },
                     0x6 => {
+                        emu.traceInstr("bltu {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                         if (emu.regRead(sr1) < emu.regRead(sr2)) {
                             // BLTU - branch less than unsigned
                             emu.pc +%= offset;
-                            print("bltu {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
                         emu.advancePc(PcAddrFormat.Standard);
                     },
                     0x7 => {
+                        emu.traceInstr("bgeu {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                         if (emu.regRead(sr1) < emu.regRead(sr2)) {
                             // BGEU - brnach greater than unsigned
                             emu.pc +%= offset;
-                            print("bgeu {s}, {s} {d}\n", .{ sr1.id(), sr2.id(), offset });
                             return;
                         }
                         emu.advancePc(PcAddrFormat.Standard);
                     },
                     else => {
-                        std.debug.print("unhandled: funct3:{}", .{funct3});
+                        emu.traceInstr("unhandled: funct3:{}", .{funct3});
                         emu.advancePc(PcAddrFormat.Standard);
                         return EmuError.UnhandledInstruction;
                     },
@@ -448,19 +429,18 @@ pub const Standard = union(enum) {
                 const offset = sext(i.getOffset(), 20) << 1;
                 emu.regWrite(dr, emu.pc + 4);
                 emu.pc +%= offset;
-                print("jal {s}, {d}\n", .{ dr.id(), offset });
+                emu.traceInstr("jal {s}, {d}\n", .{ dr.id(), offset });
             },
             Standard.Utype => |i| {
                 const dr = i.getDr();
+                const imm20 = i.getImm20();
                 if (i.isAUIPC()) {
-                    const imm20 = i.getImm20(true);
                     emu.regWrite(dr, imm20 +% emu.pc);
-                    print("auipc {s}, 0x:{x:0>4}\n", .{ dr.id(), imm20 });
+                    emu.traceInstr("auipc {s}, 0x:{x:0>4}\n", .{ dr.id(), imm20 });
                 } else {
                     // LUI
-                    const imm20 = i.getImm20(false);
                     emu.regWrite(dr, imm20);
-                    print("lui {s}, 0x:{x:0>4}\n", .{ dr.id(), imm20 });
+                    emu.traceInstr("lui {s}, 0x{x}\n", .{ dr.id(), imm20 });
                 }
 
                 emu.advancePc(PcAddrFormat.Standard);
@@ -469,6 +449,52 @@ pub const Standard = union(enum) {
         return;
     }
 };
+
+fn printStrZero(emu: *Emulator) void {
+    const D = packed struct {
+        b3: u8,
+        b2: u8,
+        b1: u8,
+        b0: u8,
+    };
+    // print 0 terminated string
+    const base_addr = emu.regRead(R.X10);
+    var count: u32 = 0;
+
+    while (true) {
+        const d: D = @bitCast(emu.memRead(base_addr + count));
+        // TODO: print to stdout not stderr
+        emu.traceInstr("{c}", .{d.b3});
+        emu.traceInstr("{c}", .{d.b2});
+        emu.traceInstr("{c}", .{d.b1});
+        emu.traceInstr("{c}", .{d.b0});
+        if (d.b0 == 0 or d.b1 == 0 or d.b2 == 0 or d.b3 == 0) {
+            break;
+        }
+        count += 4;
+    }
+    emu.traceInstr("\n", .{});
+
+    emu.advancePc(PcAddrFormat.Standard);
+    emu.traceInstr("print zero terminated str-base_addr:{d}\n", .{base_addr});
+    return;
+}
+
+fn executeCsr(emu: *Emulator, funct3: u5) void {
+    switch (funct3) {
+        0x1 => {}, //csrrw,
+        0x2 => {}, //csrrs
+        0x3 => {}, //csrrc
+        0x5 => {}, //csrrwi
+        0x6 => {}, //csrrsi
+        0x7 => {}, //csrrci
+        else => {
+            return;
+        },
+    }
+
+    emu.advancePc(.Standard);
+}
 
 const Rtype = packed struct {
     opcode: u7,
@@ -514,7 +540,6 @@ const Itype = packed struct {
         return self.rs1;
     }
     pub fn getOffset(self: Self) u32 {
-        // return @as(u32, self.imm11_0) << 20;
         return sext(@as(u32, self.imm11_0), 12);
     }
     pub fn getFunct7(self: Self) u32 {
@@ -586,7 +611,7 @@ const Btype = packed struct {
         offset |= self.imm4_1;
         offset <<= 1;
 
-        return sext(offset, 12);
+        return sext(offset, 12) << 1;
     }
 };
 
@@ -599,9 +624,8 @@ const Utype = packed struct {
     pub fn getDr(self: Self) R {
         return self.rd;
     }
-    pub fn getImm20(self: Self, shift: bool) u32 {
-        if (shift) return sext(self.imm31_12 << 12, 20);
-        return sext(self.imm31_12, 20);
+    pub fn getImm20(self: Self) u32 {
+        return self.imm31_12 << 12;
     }
     pub fn isAUIPC(self: Self) bool {
         return self.opcode == 0x17;
@@ -671,7 +695,7 @@ test "test_sext_idiomatic" {
     // lui sp, #-1(2 bits = 11)
     const imm: u32 = 0b11;
     const immcast: u32 = sext(imm, 2);
-    // print("{b}", .{immcast});
+    // emu.trace("{b}", .{immcast});
     try std.testing.expectEqual(~@as(u32, 0), immcast);
 }
 
@@ -727,5 +751,5 @@ test "concacenate_bits" {
 //     const a = -5;
 
 //     const result = a >> 2;
-//     print("result: {d}\n", .{result});
+//     emu.trace("result: {d}\n", .{result});
 // }
